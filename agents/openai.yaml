@@ -1,0 +1,6 @@
+interface:
+  display_name: "Allure task"
+  short_description: "Requirement-traced API tests for Allure TestOps cases"
+  default_prompt: "Use $allure-task to write or update automated tests in the project's style."
+policy:
+  allow_implicit_invocation: true
