@@ -52,3 +52,19 @@ Output includes `evidence_consistent`, `all_passed`, counts and problems. Exit 0
 ```
 
 Take both snapshots with `scripts/task.py snapshot --repo WORKTREE` (or `source_snapshot.snapshot`) immediately before and after the run.
+
+## Scope and result identity
+
+```sh
+python3 -I scripts/task.py init --repo WORKTREE --case 123456 --target billing=2.4.0 --target-branch release/2.4 --stand-mode none --out TASK.json
+```
+
+Use a path outside the checkout. The branch check reads `origin/release/2.4` locally. A missing ref stops initialization and prints a scoped fetch command. The tool never fetches on its own.
+
+- `stand.mode=none` excludes discovery, host selection, probes and runs. Leave the host empty. Review source and saved documents only.
+- `real-only` requires a host, `kind: "real"` and a nonempty `kind_evidence` describing its identity. Stop if it might be a mock.
+- `any-authorized` is the default for old tasks. Check the user's authorization separately in every mode.
+
+Record Allure IDs in each row's `links` array as strings or card URLs. If links are absent, verification looks for a matching literal annotation in the checkout. A conflicting link blocks the match. A parameterized row needs a positive index and a display name identifying the CASE. Use `result_display` to pin an exact label. Two cards sharing one execution need matching `shared_result` values and separate identity evidence. A second scenario on the same card needs its own result.
+
+When checking runtime versions, record `stand.expected_services` by PRODUCT/SERVICE and keep before and after evidence. The [HTTP journal](../assurance/README.md) also requires the original artifacts, request bindings and restoration evidence.

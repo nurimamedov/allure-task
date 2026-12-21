@@ -21,6 +21,9 @@ All scripts use only the Python standard library (3.10+).
 | `scripts/task.py init` | Create a local task file: source snapshot, target versions, existing `@AllureLink` selectors |
 | `scripts/task.py check-sources` | Before the first edit: every CASE has an expected result and a versioned requirement |
 | `scripts/task.py verify-run` | After a run: the report belongs to the current source and covers every selected scenario |
+| `scripts/task.py review-plan` and `review-run` | Freeze a scoped HTTP review and compare it with archived results in a local SQLite journal |
+| `scripts/task.py assess` and `compare-projections` | Evaluate a recorded decision or compare keyed collections against source-backed expectations |
+| `scripts/task.py parameter-path` and `kotlin-contract` | Locate a value in a request or generate structural Kotlin checks for a selected OpenAPI response |
 | `scripts/expect_check.py` | Blocks when a selected CASE has no test or lacks its distinctive expected terms (Russian and English cards) |
 | `scripts/review_lint.py` | Deterministic pre-review lint of a test diff |
 | `scripts/card_version.py` | Newest edit of an Allure card and the fields it changed |
@@ -30,6 +33,11 @@ Environment: `ALLURE_URL` and `ALLURE_PROJECT_ID` for card links in task files; 
 ## Install
 
 Copy or link the folder into your agent's skills directory, for example `~/.claude/skills/allure-task` for Claude Code or `~/.codex/skills/allure-task` for Codex. The skill can use the [Allure TestOps MCP server](https://github.com/nurimamedov/allure-testops-mcp), which provides `get_case_bundle`, `get_test_case_changes` and `triage_launch`.
+
+See the [task format and stand restrictions](references/task-file.md),
+[HTTP review](assurance/README.md) and [assertion review](references/reviewer-checks.md).
+Keep the scripts and assurance directory together. All three workflows run locally
+on saved inputs. No command grants permission to run tests or publish evidence.
 
 ## Tests
 

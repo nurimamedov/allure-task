@@ -19,7 +19,9 @@ Terms: a **case** is an Allure TestOps card with a numeric ID; a **CASE** is one
    ```
    The command is local-only: it records the source identity and finds existing selectors from `@AllureLink`. It never overwrites a task. See [task-file.md](references/task-file.md).
 
-Do not restart research on every turn. Reuse unchanged sources by page revision, Git SHA and card version; refresh live stand state before a run.
+If the user excludes stands, set `--stand-mode none` and skip discovery, probes and execution. For real environments only, use `--stand-mode real-only` and record how you ruled out mocks. Preserve these limits across follow-ups. Use `--target-branch BRANCH` to check a local tracking ref before editing. Keep review-only work read-only.
+
+Do not restart research on every turn. Reuse unchanged sources by page revision, Git SHA and card version; refresh live stand state only for an authorized run within the saved scope.
 
 The version of an Allure card is the `changeId` of its newest edit, not `lastModifiedDate`, which does not move on step-only edits. Record the `changeId` with the scenario you read, and reread the scenario only when it differs. Check it before implementation, before the verification run, and before filing a bug or editing the card: `get_test_case_changes` in the [Allure TestOps MCP server](https://github.com/nurimamedov/allure-testops-mcp), or `python3 -I scripts/card_version.py CASE_ID [KNOWN_CHANGE_ID]` (exit 1 = changed). When the card changed, report who changed which fields and when, then update the affected CASEs.
 
@@ -54,6 +56,8 @@ Prepare all reviewable content before asking for publication permission. Test au
 - Build the expectation matrix in the task file: for every selected CASE, each expected result (quoted from the card or spec) → the assertion that proves it (`file:line`) → strength `exact | partial | missing`. Exact means the same set, the stated order, the JSON type and the error source. Fix every `partial`/`missing` or record a deliberate exclusion with its reason. Assert the error message, not only the code, and read back «nothing changed» for rejected requests. In blind replays of five past merge requests, every one lost assertions without this step.
 - `scripts/expect_check.py --task TASK.json --repo WORKTREE --base origin/TARGET` blocks when a selected CASE has no test, parameter row or its distinctive expected terms.
 - `scripts/review_lint.py --repo WORKTREE --base origin/TARGET`, then the reviewer pass in [reviewer-checks.md](references/reviewer-checks.md): fix every `block`, answer each `warn` with a fix or a one-sentence reason.
+- For each assertion, record what the fixture can actually expose. Pair a passing control with a rejected counterexample on the reviewed commit. Run the [final matrix check](references/reviewer-checks.md#final-assertion-review). If independent QA was requested, retain its separate verdict and scope.
+- For an HTTP claim, use the [local review journal](assurance/README.md) to bind the expected fields to the original request and response.
 - Check that the evidence belongs to the final source snapshot and the selected scenarios. Disclose partial execution and remaining product defects.
 - Keep task files, evidence and local notes out of product commits.
 

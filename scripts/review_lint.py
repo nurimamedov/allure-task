@@ -6,9 +6,11 @@ warning or a hint for the reviewer pass in references/reviewer-checks.md. It nev
 the Allure card / spec: expectation correctness is out of scope.
 
   review_lint.py --repo WORKTREE --base origin/release/2.4.0     # git diff BASE...HEAD
-  review_lint.py --diff saved.diff [--json]
+  review_lint.py --repo WORKTREE --base origin/TARGET --task TASK.json --counterexamples PAIRS.json
+  review_lint.py --diff saved.diff [--json] [--counterexamples pairs.json]
 """
 import argparse
+from pathlib import Path
 import json
 import re
 import subprocess
@@ -29,6 +31,9 @@ RULES = [
      "date from the agent clock; prefer the project's DB-clock date helpers (ok only for a request time window)"),
     ("R5-offer", "warn", True, re.compile(r"\b(productOffering\w*|offering\w*Id|offerId)\s*(=|to)\s*\d{5,}L?\b"),
      "literal offering id; take it from the project's offering constants (add it there with the fixture source if missing)"),
+    ("R7-conflict-code", "warn", True,
+     re.compile(r"^(?!\s*//).*\.allMatch\s*\{[^}]*\bin\s+(?:listOf|setOf)\s*\([^)]*\bConflictCodes\.\w+[^)]*,[^)]*\bConflictCodes\.\w+"),
+     "Allowed codes alone can miss a swapped conflict. Check the required code and type for each entity ID."),
     ("T3-1sec", "warn", False, re.compile(r"\b(minus|plus)Seconds\(\s*1\s*\)"),
      "±1 s shift is flaky against DB clock; review asked for a larger margin"),
     ("T3-conv", "hint", False, re.compile(r"convertStringToSqlFormat\w*\(.*\)\.toRestFormatDate"),
@@ -148,14 +153,103 @@ def lint(files):
     return out
 
 
+def counterexample_findings(files, pairs):
+    """Check review records, not the Kotlin assertions themselves."""
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError("expected a non-empty array of counterexamples")
+    paths = {f["path"] for f in files if TEST_FILE.search(f["path"])}
+    findings = []
+    for i, pair in enumerate(pairs, 1):
+        if not isinstance(pair, dict) or not all(isinstance(pair.get(k), str) and pair[k].strip()
+                                                for k in ("path", "case", "evidence")):
+            raise ValueError(f"pair {i}: require path, case and evidence")
+        path = pair["path"]
+        if path not in paths or not {"control", "invalid"} <= pair.keys():
+            raise ValueError(f"pair {i}: require a test path in the diff and both JSON samples")
+        # Python treats False and 0 as equal. JSON types matter, object key order does not.
+        if json.dumps(pair["control"], sort_keys=True) == json.dumps(pair["invalid"], sort_keys=True):
+            raise ValueError(f"pair {i}: control and invalid sample are identical")
+        if pair.get("control_passed") is not True or pair.get("invalid_passed") is not False:
+            findings.append(dict(rule="R7-counterexample", severity="block", path=path, line=None,
+                                 msg=f"{pair['case']} (pair {i}): need a passing control and rejected invalid sample"))
+    return findings
+
+
+def matrix_findings(task, pairs, sha):
+    """Match each selected scenario and assertion to the reviewed commit."""
+    selected = set()
+    for card in task["cases"]:
+        for sc in card.get("scenarios", []):
+            label = str(sc.get("case") or sc.get("selector") or "").strip()
+            key = f"{card['id']}/{label}"
+            if "parameter" in sc:
+                key += f"[{sc['parameter']}]"
+            if sc.get("review_id"):
+                key = str(sc["review_id"])
+            if not label or key in selected:
+                raise ValueError(f"missing or duplicate scenario {key}, use unique review_id for variants")
+            selected.add(key)
+    matrix = task.get("expectation_matrix")
+    if not selected or not isinstance(matrix, list) or not matrix:
+        raise ValueError("require selected scenarios and a non-empty expectation_matrix")
+
+    def identity(row):
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                for k in ("case", "path", "assertion")):
+            raise ValueError("each row and pair needs case, path and assertion")
+        return row["case"], row["path"], row["assertion"]
+
+    supplied = set()
+    for pair in pairs:
+        key = identity(pair)
+        if pair.get("sha") != sha:
+            raise ValueError(f"{key[0]}: pair must cite reviewed HEAD {sha}")
+        supplied.add(key)
+
+    findings, required, seen, covered = [], set(), set(), set()
+    for row in matrix:
+        key = identity(row)
+        case, path, assertion = key
+        if case not in selected or key in seen:
+            raise ValueError(f"unknown scenario or duplicate assertion: {case} {assertion}")
+        seen.add(key)
+        covered.add(case)
+        strength, detection = row.get("strength"), row.get("detection")
+        if strength not in ("exact", "partial", "missing") or detection not in ("proven", "limited", "unverified"):
+            raise ValueError(f"{case}: invalid strength or detection")
+        if not isinstance(row.get("expected"), str) or not row["expected"].strip():
+            raise ValueError(f"{case}: missing expected result")
+        reason = row.get("reason")
+        if strength != "exact" or detection != "proven":
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"{case}: record the unresolved expectation or fixture limit")
+            findings.append(dict(rule="R7-coverage", severity="warn" if detection == "limited" and strength == "exact" else "block",
+                                 path=path, line=None, msg=f"{case} {assertion}: {strength}, {detection}: {reason}"))
+        if strength != "missing" and detection != "unverified":
+            required.add(key)
+    for case in sorted(selected - covered):
+        findings.append(dict(rule="R7-coverage", severity="block", path="", line=None,
+                             msg=f"{case}: missing expectation matrix row"))
+    for case, path, assertion in sorted(required - supplied):
+        findings.append(dict(rule="R7-counterexample", severity="block", path=path, line=None,
+                             msg=f"{case} {assertion}: missing control and invalid sample"))
+    if supplied - seen:
+        raise ValueError("counterexample outside the selected assertion matrix")
+    return findings
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--diff", help="unified diff file")
     src.add_argument("--repo", help="worktree; compares --base...HEAD")
-    ap.add_argument("--base", help="base ref for --repo, e.g. origin/release/2.4.0")
+    ap.add_argument("--base", help="base ref for --repo, e.g. origin/release/1.20.0")
+    ap.add_argument("--task", help="Final review of a committed diff against the selected assertion matrix")
+    ap.add_argument("--counterexamples", help="reviewed control/invalid JSON pairs, see reviewer-checks.md")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
+    if args.task and not (args.repo and args.counterexamples):
+        ap.error("--task requires --repo, --base and --counterexamples")
     if args.repo:
         if not args.base:
             ap.error("--repo needs --base")
@@ -164,7 +258,32 @@ def main():
     else:
         with open(args.diff, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
-    findings = lint(parse_diff(text))
+    files = parse_diff(text)
+    findings = lint(files)
+    if args.counterexamples:
+        try:
+            with open(args.counterexamples, encoding="utf-8") as fh:
+                pairs = json.load(fh)
+            findings.extend(counterexample_findings(files, pairs))
+            if args.task:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from task import check_sources
+                task = json.loads(Path(args.task).read_text(encoding="utf-8"))
+                if Path(task["repository"]).resolve() != Path(args.repo).resolve():
+                    raise ValueError("task belongs to a different checkout")
+                target = task.get("mr", {}).get("target_branch")
+                if target and args.base != "origin/" + target:
+                    raise ValueError("base must match the recorded MR target")
+                problems = check_sources(task)["problems"]
+                if problems:
+                    raise ValueError(", ".join(problems))
+                git = ["git", "-C", args.repo]
+                if subprocess.check_output(git + ["status", "--porcelain"]):
+                    raise ValueError("commit the reviewed changes locally before final review")
+                sha = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+                findings.extend(matrix_findings(task, pairs, sha))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as exc:
+            ap.error(f"--counterexamples: {exc}")
     order = {"block": 0, "warn": 1, "hint": 2}
     findings.sort(key=lambda x: (order[x["severity"]], x["path"], x["line"] or 0))
     if args.json:
@@ -175,6 +294,8 @@ def main():
             print(f"{x['severity']:5} {x['rule']:18} {loc}  {x['msg']}")
         counts = {s: sum(1 for x in findings if x["severity"] == s) for s in order}
         print(f"block={counts['block']} warn={counts['warn']} hint={counts['hint']}")
+        if not args.task:
+            print("Matrix unchecked. For final review add --task TASK.json --counterexamples PAIRS.json.")
     return int(any(x["severity"] == "block" for x in findings))
 
 
