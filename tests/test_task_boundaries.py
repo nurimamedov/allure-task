@@ -20,7 +20,7 @@ class TaskBoundaryTest(unittest.TestCase):
         scenario = self.context["cases"][0]["scenarios"][0]
         self.context["cases"].append({"id": 654321, "scenarios": [
             dict(scenario, module=MODULES[1])]})
-        self.report["rows"].append(dict(self.report["rows"][0], module=MODULES[1]))
+        self.report["rows"].append(dict(self.report["rows"][0], module=MODULES[1], links=["654321"]))
         result = task.verify_run(self.context, self.report)
         self.assertTrue(result["all_passed"], result["problems"])
 

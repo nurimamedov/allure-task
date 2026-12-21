@@ -55,3 +55,11 @@ For AMQP use project trap queues and correlation; do not consume/purge productio
 Use the existing targeted runner with explicit worktree and local mode while editing. Match the project timezone, independent of the desktop timezone. Select affected callers when a shared requester/model/helper changes. Compiler success is not test execution.
 
 Keep current source fingerprint, exact selectors/parameter cases, report and cleanup results. Fresh source changes/rebase invalidate old verification. Recheck stand identity when installation or DNS changes during a run.
+
+## Evidence for each assertion
+
+Match expected terms within the selected method and parameter row. Check the wire value behind a typed Kotlin enum, including imports and aliases. Text in a neighboring test cannot establish coverage. If a conflict permits multiple outcomes, list the permitted tuples of status, code, message and source together. Checking each field against an independent list can accept a forbidden combination.
+
+Change one field at a time in a counterexample. Distinguish missing fields, explicit nulls, empty arrays, extra members and wrong JSON types. Check a reported parameter path against the actual request, including array indices. A historical example can support a regression check. A contract claim needs a versioned rule.
+
+When an implementation may be missing, trace the input to the decision or downstream call in the target product branch. Check defaults and fixed arguments. Cite the commit and lines. State whether the deployed service matches that commit only when authorized runtime evidence exists.

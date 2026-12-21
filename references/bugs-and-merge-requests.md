@@ -75,3 +75,7 @@ Result comments carry the bug key and at most one short line (date, stand, versi
 - Before publishing: correct branches, the final net diff and case scope, no duplicate shared requester, no task files or local notes, current verification or plainly stated missing verification.
 
 Read back title, body, target and SHA after creation. The user merges.
+
+## Review scope
+
+State which CASEs, assertions and fixtures the evidence covers. Keep current card changes separate from saved launch results. Identify any unresolved requirement conflict, missing access or incomplete execution. If the review excluded stands, say so and omit runtime claims. Record independent QA findings separately. Do not publish raw attachments, local task files or the journal.

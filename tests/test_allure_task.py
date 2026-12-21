@@ -54,7 +54,7 @@ class AllureTaskTest(unittest.TestCase):
         self.context["cases"][0]["scenarios"] = [
             {"case": f"CASE{i}", "module": self.mod, "selector": "demo.Cases#one", "parameter": str(i)}
             for i in range(1, 7)]
-        self.report["rows"] = [dict(self.report["rows"][0], idx=i) for i in range(1, 7)]
+        self.report["rows"] = [dict(self.report["rows"][0], idx=i, display=f"CASE{i}") for i in range(1, 7)]
         result = task.verify_run(self.context, self.report)
         self.assertTrue(result["all_passed"])
         self.assertEqual([item["case"] for item in result["scenarios"]], [f"CASE{i}" for i in range(1, 7)])
@@ -77,6 +77,50 @@ class AllureTaskTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 broken = cmd[:7] + bad + ["--out", str(self.base / "bad.json")]
                 self.assertEqual(subprocess.run(broken, capture_output=True, text=True).returncode, 2)
+
+    def test_stand_modes_and_target_ref(self):
+        for mode in ("none", "real-only"):
+            stand = {"mode": mode, "host": "mock"}
+            self.assertTrue(task.stand_problem(stand))
+            self.assertIsNone(task.stand_problem(dict(stand, host="")))
+            self.context["stand"] = stand
+            self.assertFalse(task.verify_run(self.context, self.report)["evidence_consistent"])
+        self.assertTrue(task.stand_problem({"mode": "typo"}))
+        self.assertTrue(task.stand_problem({"mode": "none"}, for_run=True))
+        self.assertIsNone(task.stand_problem(dict(mode="real-only", host="demo", kind="real",
+                                                  kind_evidence="registry demo"), for_run=True))
+        self.assertIsNone(task.stand_problem({"host": "legacy"}))
+        out = self.base / "new-task.json"
+        with self.assertRaisesRegex(ValueError, "refs/heads/release/1.22.0:refs/remotes/origin/release/1.22.0"):
+            task.init_task(self.repo, ["123456"], {}, out, "none", "release/1.22.0")
+        self.assertFalse(out.exists())
+        git(str(self.repo), "update-ref", "refs/remotes/origin/release/1.22.0", "HEAD")
+        task.init_task(self.repo, ["123456"], {}, out, "none", "release/1.22.0")
+        saved = json.loads(out.read_text())
+        self.assertEqual(saved["stand"], {"host": "", "mode": "none"})
+        self.assertEqual(saved["mr"]["target_branch"], "release/1.22.0")
+
+    def test_final_review_cli_requires_matching_assertion_evidence(self):
+        base = self.context["source_at_start"]["head"]
+        self.source.write_text(self.source.read_text().replace("fun one() {}", "@Test\n fun one() { assertTrue(response.visible) }"))
+        git(str(self.repo), "commit", "-qam", "local change")
+        sha = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"], text=True).strip()
+        path = str(self.source.relative_to(self.repo))
+        self.context["sources"] = [dict(id="spec", kind="spec", revision=1)]
+        self.context["cases"][0]["scenarios"][0].update(expected="present", sources=["spec"])
+        key = dict(path=path, case="123456/CASE1", assertion="present")
+        self.context["expectation_matrix"] = [dict(key, strength="exact", detection="proven", expected="present")]
+        self.dest.write_text(json.dumps(self.context))
+        pair = dict(key, sha=sha, control=True, invalid=False, control_passed=True, invalid_passed=False,
+                    evidence="Static trace at Cases.kt:5")
+        pair_path = self.base / "pairs.json"
+        command = [sys.executable, "-IB", str(Path(task.__file__).with_name("review_lint.py")),
+                   "--repo", str(self.repo), "--base", base, "--task", str(self.dest)]
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 2)
+        for change, expected in [({}, 0), ({"invalid_passed": True}, 1), ({"sha": base}, 2)]:
+            pair_path.write_text(json.dumps([dict(pair, **change)]))
+            proc = subprocess.run(command + ["--counterexamples", str(pair_path)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, expected, proc.stderr + proc.stdout)
 
     def test_init_keeps_all_matches_and_unresolved_cases(self):
         matches = self.context["cases"][0]["matches"]
@@ -196,10 +240,12 @@ class AllureTaskTest(unittest.TestCase):
         self.assertFalse(task.verify_run(self.context, self.report)["evidence_consistent"])
         scenarios = self.context["cases"][0]["scenarios"]
         scenarios[0]["parameter"] = "1"
+        self.assertFalse(task.verify_run(self.context, self.report)["evidence_consistent"])
+        self.report["rows"][0]["display"] = "CASE1"
         self.assertTrue(task.verify_run(self.context, self.report)["evidence_consistent"])
         scenarios.append({"case": "CASE2", "module": self.mod, "selector": "demo.Cases#one", "parameter": "2"})
         self.assertFalse(task.verify_run(self.context, self.report)["evidence_consistent"])
-        self.report["rows"].append({**self.report["rows"][0], "idx": "2"})
+        self.report["rows"].append({**self.report["rows"][0], "idx": "2", "display": "CASE2"})
         self.assertTrue(task.verify_run(self.context, self.report)["evidence_consistent"])
         scenarios[0]["selector"] = "demo.Cases"
         self.assertFalse(task.verify_run(self.context, self.report)["evidence_consistent"])

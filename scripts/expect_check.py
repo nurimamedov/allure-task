@@ -34,7 +34,9 @@ ORDER_WORDS = re.compile(r"сначала|затем|по\s+порядку|в\s+
 def clean(text):
     text = DATE_FORMAT.sub(" ", text)  # YYYY-MM-DDTHH:MM:SS is a format, not a term
     text = re.sub(r"\{[^{}\n]{1,60}\}", " ", text)  # placeholders like {orderProductAdd_id1}
-    return re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    # Quoted values and longer identifiers can be real expected terms.
+    return re.sub(r"(?i)\b(?:as|see|like|как|см\.|аналогично|из|в)\s+CASE\s*\d+(?:\.\d+)*(?![\w\"'`]|\.\d)", " ", text)
 
 
 def tokens(expected):
@@ -77,9 +79,9 @@ def cases_from_json(data):
     out = []
     for case in data.get("cases", []):
         for s in case.get("scenarios", []):
-            num = re.search(r"\d+(?:\.\d+)?", s.get("case", ""))
-            out.append(dict(case=num.group(0) if num else s.get("case", "?"), title=s.get("case", ""),
-                            expected=s.get("expected", ""), selector=s.get("selector")))
+            num = re.match(r"(?i)^(?:CASE[ _]*)?(\d+(?:\.\d+)*)\b", s.get("case", ""))
+            out.append(dict(case=num.group(1) if num else s.get("case", "?"), title=s.get("case", ""),
+                            expected=s.get("expected", ""), selector=s.get("selector"), module=s.get("module")))
     return out
 
 
@@ -95,16 +97,22 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
 
 
-def test_sources(repo, base, rev=None):
-    target = rev or "HEAD"
+def test_sources(repo, base, rev=None, cases=()):
     if rev:
         names = git(repo, "diff", "--name-only", base, rev).splitlines()
     else:
-        git(repo, "add", "-N", ".")  # untracked new files appear in the diff (intent-to-add only)
         names = git(repo, "diff", "--name-only", base).splitlines()
+        names += git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+    # A follow-up commit can change only one of several selected test classes.
+    selected = {c["selector"].split("#")[0].split("$")[0].replace(".", "/")
+                for c in cases if c.get("selector")}
+    if selected:
+        tree = git(repo, "ls-tree", "-r", "--name-only", rev) if rev else git(repo, "ls-files")
+        names.extend(name for name in tree.splitlines()
+                     if any(name.rsplit(".", 1)[0].endswith("/" + stem) for stem in selected))
     files = {}
-    for name in names:
-        if not re.search(r"(^|/)src/test/.*\.kt$", name):
+    for name in dict.fromkeys(names):
+        if not re.search(r"(^|/)src/test/.*\.(kt|java)$", name):
             continue
         try:
             files[name] = git(repo, "show", f"{rev}:{name}") if rev else (Path(repo) / name).read_text(encoding="utf-8")
@@ -115,7 +123,7 @@ def test_sources(repo, base, rev=None):
 
 def case_present(num, code):
     n = re.escape(num)
-    return bool(re.search(rf"(?i)case[\s_]*0?{n}\b|\"\s*{n}\s*\|", code))
+    return bool(re.search(rf"(?i)case[\s_]*0?{n}\b(?!\.\d)|\"\s*{n}\s*\|", code))
 
 
 def order_asserted(seq, code):
@@ -129,12 +137,112 @@ def order_asserted(seq, code):
     return False
 
 
-def check(cases, files):
-    code = "\n".join(files.values())
+def provider_terms(src, method, num):
+    """Only a named, local Kotlin listOf provider and its uniquely labelled row."""
+    binding = re.search(r'@MethodSource\(\s*"(\w+)"\s*\)', method)
+    if not binding:
+        return ""
+    name = re.escape(binding[1])
+    provider = re.search(rf"^([ \t]*)(?:private +)?fun +{name}\(\)\s*(?::[^=\n]+)?=\s*listOf\((.*?)^\1\)\s*$",
+                         src, re.M | re.S)
+    if not provider:
+        return ""
+    rows = re.finditer(r'^([ \t]*)\w+\(\s*testName\s*=\s*"([^"\n]+)"(.*?)^\1\),?[ \t]*$',
+                       provider[2], re.M | re.S)
+    matched = [row for row in rows if case_present(num, row[2])]
+    if len(matched) != 1:
+        return ""
+    row = matched[0]
+    # Restrict expansion to simple named arguments and unambiguous string lists.
+    parts = [f"CASE_{num}", row[3]]
+    indent = re.escape(provider[1])
+    for ref in set(re.findall(r"=\s*(\w+)\s*,?[ \t]*$", row[3], re.M)):
+        lists = re.findall(rf'^{indent}(?:private +)?val +{re.escape(ref)}\s*=\s*listOf\('
+                           r'\s*"[^"\n]*"(?:\s*,\s*"[^"\n]*")*\s*,?\s*\)', src, re.M)
+        if len(lists) == 1:
+            parts.append(lists[0])
+    return "\n".join(parts)
+
+
+def conflict_code_values(repo, rev):
+    """Read direct Kotlin enum string declarations from the selected source snapshot."""
+    names = git(repo, "ls-tree", "-r", "--name-only", rev) if rev else git(repo, "ls-files", "--cached", "--others", "--exclude-standard")
+    packages = {}
+    for name in set(names.splitlines()):
+        if Path(name).name != "ConflictCodes.kt" or (not rev and (Path(repo) / name).is_symlink()):
+            continue
+        try:
+            src = git(repo, "show", f"{rev}:{name}") if rev else (Path(repo) / name).read_text(encoding="utf-8")
+        except (subprocess.CalledProcessError, OSError):
+            continue
+        package = re.search(r"^package\s+([\w.]+)\s*$", src, re.M)
+        declaration = re.search(r"enum class ConflictCodes\([^)]*\bval value:\s*String\s*\)\s*\{([^;}]*)", src, re.S)
+        if package and declaration:
+            key = package[1] + ".ConflictCodes"
+            values = dict(re.findall(r'^\s*(\w+)\("([^"\\$\n]+)"\)\s*[,;]?\s*$', declaration[1], re.M))
+            packages[key] = values if key not in packages else {}
+    return packages
+
+
+def resolve_conflict_codes(code, src, packages):
+    """Expand only directly imported ConflictCodes references within the selected code."""
+    imports = re.findall(r"^import\s+([\w.]+\.ConflictCodes)\s*$", src, re.M)
+    if len(imports) != 1:
+        return code
+    values = packages.get(imports[0], {})
+    return re.sub(r"\bConflictCodes\.(\w+)\.value\b",
+                  lambda m: '"' + values[m[1]] + '"' if m[1] in values else m[0], code)
+
+
+def selected_code(case, files, packages=None):
+    packages = packages or {}
+    selector = case.get("selector")
+    if not selector:
+        return "\n".join(resolve_conflict_codes(src, src, packages) for src in files.values())
+    cls, _, method = selector.partition("#")
+    module = case.get("module")
+    selected = []
+    for path, src in files.items():
+        if module and not path.startswith(module + "/"):
+            continue
+        stem = cls.split("$")[0].replace(".", "/")
+        if not ("/" + str(Path(path).with_suffix(""))).endswith("/" + stem):
+            continue
+        if not method:
+            selected.append(resolve_conflict_codes(src, src, packages))
+            continue
+        # Scope the heuristic to the test and its annotations, not another test's provider.
+        declaration = (r"(?:fun\s+|(?:public\s+|protected\s+|private\s+)?(?:static\s+)?void\s+)"
+                       + re.escape(method) + r"\s*\(")
+        lines = src.splitlines()
+        for i, line in enumerate(lines):
+            match = re.match(r"^(\s*)(?:(?:public|private|internal|override|suspend)\s+)*" + declaration, line)
+            if not match:
+                continue
+            indent = match[1]
+            start = i
+            while start and lines[start - 1].lstrip().startswith("@"):
+                start -= 1
+            end = i + 1
+            if "}" not in line and not re.search(r"\)\s*=", line):
+                while end < len(lines) and not re.match(re.escape(indent) + r"(?:}|@|fun\s)", lines[end]):
+                    end += 1
+            method_code = "\n".join(lines[start:end])
+            selected.append(resolve_conflict_codes(method_code, src, packages))
+            selected.append(resolve_conflict_codes(provider_terms(src, method_code, case["case"]), src, packages))
+    return "\n".join(selected)
+
+
+def check(cases, files, packages=None):
     findings = []
     for c in cases:
+        code = selected_code(c, files, packages)
+        if c.get("selector") and not code:
+            findings.append(dict(case=c["case"], rule="E1-case-missing", severity="block",
+                                 msg=f"selector not found in test sources: {c['selector']}"))
+            continue
         toks = tokens(c["expected"])
-        missing = sorted(t for t in toks if t not in code)
+        missing = sorted(t for t in toks if not re.search(r"\b" + re.escape(t) + r"\b", code))
         distinctive = {t for t in toks if UPPER_CAMEL.fullmatch(t) or ENUM.fullmatch(t)}
         if distinctive and distinctive <= set(missing) and not case_present(c["case"], code):
             findings.append(dict(case=c["case"], rule="E1-case-missing", severity="block",
@@ -161,8 +269,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="also print hints (terms not found; noisy by design)")
     args = ap.parse_args()
     cases = load_cases(args.task)
-    files = test_sources(args.repo, args.base, args.rev)
-    findings = check(cases, files)
+    files = test_sources(args.repo, args.base, args.rev, cases)
+    findings = check(cases, files, conflict_code_values(args.repo, args.rev))
     if args.json:
         print(json.dumps(dict(cases=len(cases), files=sorted(files), findings=findings), ensure_ascii=False, indent=1))
     else:
